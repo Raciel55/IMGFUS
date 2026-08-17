@@ -12,7 +12,14 @@ async function generarVistaPrevia() {
     const input = document.getElementById("imagenes");
     const archivos = [...input.files];
 
-    if (!archivos.length) {
+    const juan = document.getElementById("juan").checked;
+    const yolale = document.getElementById("yolale").checked;
+    const cargre = document.getElementById("cargre").checked;
+    const kar = document.getElementById("kar").checked;
+
+    const hayEstaticas = juan || yolale || cargre || kar;
+
+    if (!archivos.length && !hayEstaticas) {
 
         document.getElementById("preview").style.display = "none";
         document.getElementById("btnDescargar").disabled = true;
@@ -22,9 +29,56 @@ async function generarVistaPrevia() {
 
     try {
 
-        const imagenes = await Promise.all(
+        const imagenesSeleccionadas = await Promise.all(
             archivos.map(cargarImagen)
         );
+
+        let rutas = [];
+
+        if (juan) rutas.push("./img/juan.jpg");
+        if (yolale) rutas.push("./img/yolale.jpeg");
+        if (cargre) rutas.push("./img/cargre.jpeg");
+        if (kar) rutas.push("./img/kar.jpeg");
+
+        // Cargamos cada imagen estática por separado.
+        // Si una falla (CORS, 404, etc.) no tumba todo el proceso.
+        const resultadosEstaticas = await Promise.allSettled(
+            rutas.map(cargarImagenEstatica)
+        );
+
+        const imagenesEstaticas = [];
+        const fallidas = [];
+
+        resultadosEstaticas.forEach((resultado, i) => {
+            if (resultado.status === "fulfilled") {
+                imagenesEstaticas.push(resultado.value);
+            } else {
+                fallidas.push(rutas[i]);
+                console.error(`No se pudo cargar ${rutas[i]}:`, resultado.reason);
+            }
+        });
+
+        if (fallidas.length) {
+            const esFileProtocol = location.protocol === "file:";
+            const mensaje = esFileProtocol
+                ? `No se pudieron cargar estas imágenes del repositorio:\n${fallidas.join("\n")}\n\n` +
+                  `Esto suele pasar porque abriste el archivo directamente (file://) y el navegador bloquea ` +
+                  `las peticiones fetch por política CORS. Solución: sirve la carpeta con un servidor local, ` +
+                  `por ejemplo:\n  npx serve .\no\n  python -m http.server\ny abre la URL http://localhost...`
+                : `No se pudieron cargar estas imágenes del repositorio:\n${fallidas.join("\n")}\n\n` +
+                  `Revisa que las rutas existan y que el servidor las esté sirviendo correctamente.`;
+            alert(mensaje);
+        }
+
+        const imagenes = [
+            ...imagenesSeleccionadas,
+            ...imagenesEstaticas
+        ];
+
+        if (!imagenes.length) {
+            alert("No hay imágenes disponibles para fusionar.");
+            return;
+        }
 
         const anchoMaximo = Math.max(
             ...imagenes.map(img => img.width)
@@ -68,10 +122,23 @@ async function generarVistaPrevia() {
         const preview =
             document.getElementById("preview");
 
-        preview.src = canvasFusionado.toDataURL(
-            "image/jpeg",
-            0.75
-        );
+        // Si el canvas quedó "tainted" (por una imagen cross-origin sin
+        // convertir a data URL), toDataURL lanzará SecurityError aquí.
+        try {
+            preview.src = canvasFusionado.toDataURL(
+                "image/jpeg",
+                0.75
+            );
+        } catch (securityError) {
+            console.error(securityError);
+            alert(
+                "El navegador bloqueó la exportación de la imagen combinada " +
+                "por restricciones de seguridad (CORS). Verifica que las imágenes " +
+                "del repositorio se sirvan desde el mismo servidor (no file://)."
+            );
+            canvasFusionado = null;
+            return;
+        }
 
         preview.style.display = "block";
 
@@ -84,7 +151,7 @@ async function generarVistaPrevia() {
         console.error(error);
 
         alert(
-            "Ocurrió un error al generar la vista previa."
+            "Ocurrió un error al generar la vista previa: " + error.message
         );
     }
 }
@@ -125,7 +192,7 @@ async function descargarZip() {
             if (!blob) {
 
                 alert(
-                    "No fue posible generar la imagen."
+                    "No fue posible generar la imagen (posible bloqueo CORS del canvas)."
                 );
 
                 return;
@@ -197,18 +264,58 @@ function cargarImagen(archivo) {
                     resolve(img);
 
                 img.onerror =
-                    reject;
+                    () => reject(new Error(`No se pudo decodificar el archivo "${archivo.name}"`));
 
                 img.src =
                     e.target.result;
             };
 
             reader.onerror =
-                reject;
+                () => reject(new Error(`No se pudo leer el archivo "${archivo.name}"`));
 
             reader.readAsDataURL(
                 archivo
             );
         }
     );
+}
+
+function cargarImagenEstatica(ruta) {
+
+    return fetch(ruta)
+        .then(respuesta => {
+
+            if (!respuesta.ok) {
+                throw new Error(`HTTP ${respuesta.status} al pedir ${ruta}`);
+            }
+
+            return respuesta.blob();
+        })
+        .then(blob => {
+
+            return new Promise((resolve, reject) => {
+
+                const reader = new FileReader();
+
+                reader.onload = (e) => {
+
+                    const img = new Image();
+
+                    // Al venir de un blob local (data URL) no se "tainta" el canvas,
+                    // pero dejamos crossOrigin como buena práctica por si algún
+                    // navegador lo requiere.
+                    img.crossOrigin = "anonymous";
+
+                    img.onload = () => resolve(img);
+
+                    img.onerror = () => reject(new Error(`No se pudo decodificar ${ruta}`));
+
+                    img.src = e.target.result;
+                };
+
+                reader.onerror = () => reject(new Error(`No se pudo leer el blob de ${ruta}`));
+
+                reader.readAsDataURL(blob);
+            });
+        });
 }
